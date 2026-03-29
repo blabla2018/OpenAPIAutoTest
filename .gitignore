@@ -1,0 +1,9 @@
+.env
+.env.*
+.hypothesis/
+.pycache/
+.venv/
+reports/
+__pycache__/
+
+
