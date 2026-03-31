@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openapi-driven-api-tests"
 version = "0.1.0"
-description = "OpenAPI-driven API testing framework for contract, negative, and workflow coverage."
+description = "OpenAPI-driven API testing framework with honest stateless positive, negative, smoke, workflow, and factory layers."
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
@@ -18,7 +18,6 @@ dependencies = [
   "pytest-xdist>=3.6.1",
   "PyYAML>=6.0.2",
   "requests>=2.32.3",
-  "schemathesis>=3.39.6",
 ]
 
 [tool.setuptools]
@@ -32,11 +31,9 @@ pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers --self-contained-html"
 markers = [
-  "contract: contract validation tests",
   "smoke: small stable smoke suite",
   "negative: negative validation tests",
   "workflow: multi-step business workflows",
   "generated: generated tests from OpenAPI spec",
   "auth: authorization coverage",
-  "property: property-based or Schemathesis tests",
 ]

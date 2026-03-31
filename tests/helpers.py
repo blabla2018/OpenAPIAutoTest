@@ -1,5 +1,15 @@
 from __future__ import annotations
 
+"""Вспомогательные функции для честной и надежной тестовой архитектуры.
+
+Этот модуль обслуживает только те слои, которые считаются надежными:
+- smoke;
+- generated positive для stateless-операций;
+- generated negative;
+- auth-negative;
+- workflow / factories.
+"""
+
 import json
 import os
 from dataclasses import dataclass
@@ -27,6 +37,8 @@ except ImportError:  # pragma: no cover - optional integration
 
 @dataclass(frozen=True)
 class RuntimeSettings:
+    """Runtime-настройки, с которыми текущий запуск тестов работает прямо сейчас."""
+
     spec_source: str = os.getenv("OPENAPI_SPEC_SOURCE", DEFAULT_SPEC_SOURCE)
     base_url: str = os.getenv("API_BASE_URL", DEFAULT_BASE_URL)
     strict_auth_expected: bool = os.getenv("STRICT_AUTH_EXPECTED", "false").lower() == "true"
@@ -34,6 +46,8 @@ class RuntimeSettings:
 
 @lru_cache(maxsize=1)
 def load_spec_bundle() -> tuple[dict[str, Any], list[OpenApiOperation], RuntimeSettings]:
+    """Загружает spec один раз и кеширует результат на весь тестовый сеанс."""
+
     settings = RuntimeSettings()
     loader = OpenApiLoader(settings.spec_source)
     spec = loader.load()
@@ -42,10 +56,13 @@ def load_spec_bundle() -> tuple[dict[str, Any], list[OpenApiOperation], RuntimeS
 
 
 def safe_generated_cases(kind: str) -> tuple[list[ApiCase], str | None]:
+    """Безопасно строит generated-кейсы, не роняя collection при ошибке загрузки spec."""
+
     try:
         _, operations, _ = load_spec_bundle()
     except Exception as exc:  # pragma: no cover - defensive collection fallback
         return [], str(exc)
+    # Генерируем только те auth-операции, которые вообще можем покрыть текущими токенами.
     operations = [operation for operation in operations if operation.auth_supported_by(available_auth_schemes())]
 
     if kind == "positive":
@@ -56,6 +73,8 @@ def safe_generated_cases(kind: str) -> tuple[list[ApiCase], str | None]:
 
 
 def filter_cases_by_tag(cases: list[ApiCase], tag: str) -> list[ApiCase]:
+    """Оставляет только кейсы с нужным OpenAPI-тегом."""
+
     return [case for case in cases if tag in case.tags]
 
 
@@ -67,6 +86,8 @@ REQRES_SMOKE_OPERATION_LABELS = {
 
 
 def smoke_generated_cases() -> tuple[list[ApiCase], str | None]:
+    """Возвращает маленький и стабильный поднабор generated positive кейсов."""
+
     cases, load_error = safe_generated_cases("positive")
     if load_error:
         return [], load_error
@@ -79,53 +100,23 @@ def smoke_generated_cases() -> tuple[list[ApiCase], str | None]:
 
 
 def auth_required_operations() -> tuple[list[OpenApiOperation], RuntimeSettings, str | None]:
+    """Возвращает все операции для auth-negative слоя.
+
+    В честной архитектуре этого проекта auth-negative считается отдельным
+    системным правилом: любой endpoint должен быть проверен без токена,
+    с невалидным токеном и с пустым токеном.
+    """
+
     try:
         _, operations, settings = load_spec_bundle()
     except Exception as exc:  # pragma: no cover - defensive collection fallback
         return [], RuntimeSettings(), str(exc)
-    filtered = [
-        operation
-        for operation in operations
-        if operation.requires_auth and operation.auth_supported_by(available_auth_schemes())
-    ]
-    return filtered, settings, None
-
-
-@lru_cache(maxsize=1)
-def load_schemathesis_bundle() -> tuple[Any | None, list[Any], str | None]:
-    try:
-        import schemathesis
-    except ImportError as exc:  # pragma: no cover
-        return None, [], str(exc)
-
-    spec_source = RuntimeSettings().spec_source
-    candidates = []
-    if spec_source.startswith(("http://", "https://")):
-        candidates.append(lambda: schemathesis.openapi.from_url(spec_source))
-    else:
-        candidates.extend(
-            [
-                lambda: schemathesis.openapi.from_path(spec_source),
-                lambda: schemathesis.openapi.from_file(spec_source),
-            ]
-        )
-
-    last_error: str | None = None
-    for loader in candidates:
-        try:
-            schema = loader()
-            operations = [
-                operation
-                for operation in (result.ok() for result in schema.get_all_operations())
-                if operation_auth_supported_by_available_schemes(operation)
-            ]
-            return schema, operations, None
-        except Exception as exc:  # pragma: no cover
-            last_error = str(exc)
-    return None, [], last_error or "Unable to load Schemathesis schema"
+    return operations, settings, None
 
 
 def available_auth_schemes() -> set[str]:
+    """Определяет, какие схемы авторизации реально доступны в текущем запуске."""
+
     token = os.getenv("API_TOKEN")
     if not token:
         return set()
@@ -139,37 +130,23 @@ def available_auth_schemes() -> set[str]:
     return supported
 
 
-def operation_auth_supported_by_available_schemes(operation: Any) -> bool:
-    raw = getattr(getattr(operation, "definition", None), "raw", {}) or {}
-    root = getattr(getattr(operation, "schema", None), "raw_schema", {}) or {}
-    security = raw.get("security", root.get("security", []))
-    if not security:
-        return True
-    available = available_auth_schemes()
-    if not available:
-        return False
-    requirements = [set(requirement) for requirement in security if requirement]
-    return any(requirement.issubset(available) for requirement in requirements)
+def skip_if_auth_is_not_configured() -> None:
+    """Пропускает non-auth-negative слои, если не задан валидный токен."""
 
-
-def is_simple_positive_operation(operation: Any) -> bool:
-    if getattr(operation, "path_parameters", None) and len(operation.path_parameters) > 0:
-        return False
-    method = getattr(operation, "method", "").upper()
-    if method in {"PUT", "PATCH", "DELETE"}:
-        return False
-    label = getattr(operation, "label", "")
-    if method == "POST" and "update" in label.lower():
-        return False
-    return True
+    if not os.getenv("API_TOKEN"):
+        pytest.skip("API_TOKEN is not configured. All non-auth-negative tests in this project require valid authorization.")
 
 
 def skip_if_collection_failed(reason: str | None) -> None:
+    """Переводит ошибки загрузки спеки в понятный pytest.skip."""
+
     if reason:
         pytest.skip(f"OpenAPI spec could not be loaded during collection: {reason}")
 
 
 def _pretty_payload(value: Any) -> str:
+    """Превращает payload в человекочитаемый текст для сообщения об ошибке."""
+
     if value is None:
         return "null"
     if isinstance(value, (bytes, bytearray)):
@@ -180,25 +157,6 @@ def _pretty_payload(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
     except TypeError:
         return repr(value)
-
-
-def compact_exception_message(exc: Exception) -> str:
-    lines = [line.rstrip() for line in str(exc).splitlines()]
-    if not lines:
-        return exc.__class__.__name__
-
-    trimmed: list[str] = []
-    stop_markers = ("Schema at ", "Value:", "Falsifying example:", "// Output truncated")
-    for line in lines:
-        stripped = line.strip()
-        if any(stripped.startswith(marker) for marker in stop_markers):
-            break
-        if stripped:
-            trimmed.append(stripped)
-
-    if not trimmed:
-        trimmed = [lines[0].strip() or exc.__class__.__name__]
-    return "\n".join(trimmed)
 
 
 def build_failure_message(
@@ -213,6 +171,8 @@ def build_failure_message(
     data_body: Any = None,
     response_text: str = "",
 ) -> str:
+    """Собирает понятное сообщение об ошибке для generated/smoke-тестов."""
+
     body_label = "json_body" if json_body is not None else "data_body"
     body_value = json_body if json_body is not None else data_body
     lines = [
@@ -224,36 +184,6 @@ def build_failure_message(
         f"actual_status: {actual_status}",
         f"response_body: {response_text or '<empty>'}",
     ]
-    return "\n".join(lines)
-
-
-def build_schemathesis_failure_message(
-    *,
-    title: str,
-    operation_label: str,
-    path_params: Any = None,
-    query: Any = None,
-    headers: Any = None,
-    body: Any = None,
-    expected: str,
-    actual_status: int,
-    response_text: str = "",
-    details: str | None = None,
-) -> str:
-    lines = [
-        title,
-        f"operation: {operation_label}",
-        f"path_params: {_pretty_payload(path_params)}",
-        f"query: {_pretty_payload(query)}",
-        f"request_body: {_pretty_payload(body)}",
-        f"expected: {expected}",
-        f"actual_status: {actual_status}",
-        f"response_body: {response_text or '<empty>'}",
-    ]
-    if details:
-        lines.append(f"details: {details}")
-    if headers:
-        lines.append(f"request_headers: {_pretty_payload(headers)}")
     return "\n".join(lines)
 
 
@@ -269,6 +199,8 @@ def assert_expected_status(
     data_body: Any = None,
     response_text: str = "",
 ) -> None:
+    """Проверяет статус-код и бросает понятное AssertionError при расхождении."""
+
     if actual_status != expected_status:
         raise AssertionError(
             build_failure_message(
@@ -286,6 +218,8 @@ def assert_expected_status(
 
 
 def set_allure_test_metadata(*, title: str, runner: str) -> None:
+    """Подмешивает в Allure красивый title и ссылку на функцию-раннер."""
+
     if allure is None:
         return
     allure.dynamic.title(title)

@@ -1,67 +1,71 @@
 # OpenAPI-driven API Testing Framework
 
-Фреймворк строит тесты от OpenAPI-спеки и разделяет их по назначению:
+Этот проект построен вокруг честной и надежной архитектуры API-автотестов.
 
-- `smoke`:
-  маленький и максимально стабильный верхнеуровневый набор для быстрого сигнала "API вообще живо и базовые ручки работают"
-- `generated`:
-  deterministic кейсы, которые проект сам собирает из OpenAPI. Это основной прикладной слой
-- `negative`:
-  специальные негативные проверки и auth coverage, не дублирующие основной generated-слой
-- `contract`:
-  более исследовательский property-based слой через `Schemathesis`
-- `workflows`:
-  ручные бизнес-сценарии и цепочки вызовов
+Главный принцип:
 
-## Что умеет
+- мы не делаем вид, что OpenAPI сама по себе знает состояние данных;
+- мы не генерируем misleading positive-тесты для операций, которым нужны реальные данные;
+- мы автоматически покрываем только то, что можно проверять повторяемо и без скрытой зависимости от базы;
+- все обычные тесты идут с валидной авторизацией;
+- отдельный auth-negative слой проверяет те же endpoint-ы без токена и с плохим токеном;
+- все stateful сценарии выносятся в ручные workflow-тесты и фабрики данных.
 
-- читает локальную или удаленную OpenAPI 3 spec
-- валидирует spec перед генерацией тестов
-- автоматически обнаруживает paths, параметры, request body, response schemas и security
-- генерирует deterministic позитивные и негативные кейсы из OpenAPI
-- использует `Schemathesis` для более плотного simple contract coverage
-- умеет подхватывать изменения спеки без ручного добавления тестов под каждый endpoint
-- поддерживает `JUnit XML`, `Allure` и HTML-отчеты
+## Архитектура
 
-## Слои тестов
+Проект разделен на 5 честных слоев:
 
 - `tests/smoke`
-  самый короткий и стабильный слой. Подходит для локального quick check и первого CI-сигнала.
-- `tests/generated`
-  основной автогенерируемый слой.
+  самый маленький и стабильный слой. Только базовые stateless happy-path проверки.
 - `tests/generated/test_generated_positive.py`
-  позитивные deterministic кейсы: валидные запросы, boundary-позитивы, format-позитивы и heuristic-позитивы.
+  автогенерируемые positive-кейсы только для stateless-операций.
 - `tests/generated/test_generated_negative.py`
-  негативные deterministic кейсы: missing required, wrong type, invalid enum, invalid format, field-level проверки, path/query/body negative scenarios.
+  автогенерируемые negative-кейсы, которые не требуют заранее существующих данных. Эти кейсы тоже идут с валидной авторизацией.
 - `tests/negative`
-  только специальные негативные проверки, которые не стоит смешивать с общим generated-слоем.
-  Сейчас здесь auth-negative тесты по всем защищенным endpoint-ам.
-- `tests/contract`
-  слой `Schemathesis`. Это не фиксированный список кейсов, а property-based contract coverage, где одна операция может прогоняться много раз с разными входными данными. Для публичных demo API этот слой стоит считать исследовательским, а не основным KPI pass rate.
+  специальные негативные проверки, например auth negative для всех endpoint-ов.
 - `tests/workflows`
-  ручные сценарии вида `create -> get -> update -> delete`. Они не генерируются из OpenAPI автоматически.
+  ручные stateful-сценарии вида `create -> get -> update -> delete`.
+- `tests/factories`
+  фабрики данных для workflow- и других ручных stateful-тестов.
 
-## Рекомендуемый порядок запуска
+## Что считается надежным
 
-```bash
-pytest tests/smoke
-pytest tests/generated tests/negative
-pytest tests/contract
-pytest tests/workflows
-```
+Надежно автогенерировать можно:
 
-Практический смысл слоев:
+- smoke happy-path для простых stateless endpoint-ов
+- positive-кейсы для stateless операций
+- negative-кейсы с невалидными параметрами, format, enum, type, content-type, body
+- auth-negative проверки
 
-- `smoke`
-  быстрый ответ "API поднято и базовый happy-path жив"
-- `generated`
-  основной контролируемый слой, который удобно держать зеленым
-- `negative`
-  целевые негативные и auth-проверки
-- `contract`
-  расширенное покрытие через `Schemathesis`; полезно для поиска неожиданных проблем, но этот слой чаще всего шумнее
-- `workflows`
-  бизнес-цепочки, которые обычно зависят от конкретного API и тестовых данных
+При этом:
+
+- `smoke`, `generated positive` и `generated negative` всегда используют валидную авторизацию
+- `tests/negative/test_auth_negative.py` отдельно проверяет, что те же endpoint-ы недоступны без корректной авторизации
+
+Ненадежно автогенерировать без factories/workflows:
+
+- positive `GET /resource/{id}`, если заранее неизвестно, что объект существует
+- positive `POST`, если нужны уникальные данные или cleanup
+- positive `PUT`, `PATCH`, `DELETE`
+- любые сценарии, зависящие от текущего состояния базы
+
+Такие сценарии нужно писать вручную в `tests/workflows` и готовить данные через `tests/factories`.
+
+## Правило проекта
+
+Если тест нельзя стабильно прогонять дважды подряд без скрытой зависимости от состояния данных, он не должен попадать в autogenerated positive layer.
+
+Если тест не является auth-negative, он должен идти с валидным токеном.
+
+## Что умеет проект
+
+- читать OpenAPI 3 spec из файла или URL
+- валидировать spec перед генерацией
+- автоматически находить endpoints, параметры, request body, response schema и security
+- генерировать deterministic positive-кейсы только для stateless операций
+- генерировать deterministic negative-кейсы для безопасных negative-проверок
+- поддерживать smoke, negative, workflows и factories-слои
+- собирать HTML, JUnit XML и Allure-отчеты
 
 ## Быстрый старт
 
@@ -71,29 +75,44 @@ source .venv/bin/activate
 pip install -e .
 cp .env.example .env
 # затем впишите свой API_TOKEN в .env
-pytest
+pytest tests/smoke
 ```
 
 ## Переменные окружения
 
-- `OPENAPI_SPEC_SOURCE`:
-  локальный путь или URL спеки. По умолчанию `specs/reqres-openapi.json`
-- `API_BASE_URL`:
+- `OPENAPI_SPEC_SOURCE`
+  путь или URL OpenAPI-спеки. По умолчанию `specs/reqres-openapi.json`
+- `API_BASE_URL`
   базовый URL API. По умолчанию `https://reqres.in`
-- `API_TOKEN`:
-  валидный API key или bearer token для позитивных auth-тестов. Рекомендуется задавать через локальный `.env`
-- `INVALID_API_TOKEN`:
-  невалидный токен для auth negative. По умолчанию `invalid-token`
-- `AUTH_HEADER_NAME`:
+- `API_TOKEN`
+  валидный токен или API key. Храните его только в `.env` или env vars
+- `INVALID_API_TOKEN`
+  невалидный токен для auth-negative тестов
+- `AUTH_HEADER_NAME`
   имя auth header. По умолчанию `x-api-key`
-- `AUTH_SCHEME`:
-  схема токена, например `Bearer`. По умолчанию пустая строка для `ReqRes x-api-key`
-- `STRICT_AUTH_EXPECTED`:
-  `true/false`. Если `true`, auth negative тесты ожидают `401`
-- `SCHEMATHESIS_POSITIVE_EXAMPLES`:
-  сколько positive simple examples генерировать на каждую подходящую operation. По умолчанию `5`
-- `SCHEMATHESIS_NEGATIVE_EXAMPLES`:
-  сколько negative simple examples генерировать на каждую operation. По умолчанию `12`
+- `AUTH_SCHEME`
+  схема токена. По умолчанию пустая строка
+- `STRICT_AUTH_EXPECTED`
+  если `true`, auth-negative слой строго ожидает `401`
+
+## Рекомендуемый порядок запуска
+
+```bash
+pytest tests/smoke
+pytest tests/generated tests/negative
+pytest tests/workflows
+```
+
+Смысл такой:
+
+- `smoke`
+  быстрый сигнал "API живо"
+- `generated`
+  основной надежный автоматический слой
+- `negative`
+  специальные негативные проверки, включая auth-negative по всем endpoint-ам
+- `workflows`
+  сценарии с реальными данными
 
 ## Примеры запуска
 
@@ -101,47 +120,37 @@ pytest
 pytest tests/smoke
 pytest tests/generated
 pytest tests/negative
-pytest tests/contract
 pytest tests/workflows
-SCHEMATHESIS_NEGATIVE_EXAMPLES=20 pytest tests/contract/test_contract_schemathesis.py -m property
 pytest --junitxml=reports/junit.xml
 pytest --alluredir=reports/allure-results
 pytest --html=reports/report.html
 ```
 
-## HTML-отчет
+## Отчеты
 
-Самый удобный способ посмотреть результаты в читаемом виде:
+HTML:
 
 ```bash
-mkdir -p reports
 pytest --html=reports/report.html
 ```
 
-После этого откройте файл `reports/report.html`.
-
-Полезные варианты:
+Allure:
 
 ```bash
-pytest tests/generated --html=reports/generated.html
-pytest tests/negative --html=reports/negative.html
-pytest tests/contract --html=reports/contract.html
+pytest --alluredir=reports/allure-results
+allure generate reports/allure-results -o reports/allure-report --clean
 ```
+
+## Настройки и секреты
+
+Файл `.env` в репозиторий не коммитится.
+
+Для примера настроек используйте `.env.example`.
 
 ## Изменение спеки
 
-Система генерирует кейсы на этапе collection pytest. По умолчанию используется локальный snapshot `ReqRes` из `specs/reqres-openapi.json`, поэтому collection не зависит от сети.
+При изменении OpenAPI:
 
-Для текущей конфигурации проект запускает только те auth-protected операции, которые совместимы с доступной схемой авторизации. По умолчанию это `ApiKeyAuth` через `x-api-key`. `Bearer`-only app-user endpoints можно включить позже, если будет добавлен session token и переключена схема авторизации.
-
-Файл `.env` в репозиторий не коммитится. Для примера настроек используйте `.env.example`.
-
-Если spec изменилась, новые endpoints и новые параметры автоматически попадут в `generated` и `contract` слои при следующем запуске.
-
-В проекте нет повторного запуска одних и тех же generated кейсов через разные файлы: каждый автокейс запускается один раз, а ручные и workflow-тесты вынесены отдельно.
-
-Для сравнения версий спеки можно использовать `oasdiff` отдельно:
-
-```bash
-oasdiff -base old-openapi.json -revision new-openapi.json
-```
+- новые stateless endpoints автоматически попадут в `smoke` или `generated positive`, если они подходят по правилам надежности
+- новые negative-сценарии автоматически попадут в `generated negative`
+- stateful-сценарии не будут автогенерироваться и должны добавляться вручную в `workflows` / `factories`

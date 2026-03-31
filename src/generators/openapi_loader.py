@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+"""Загрузка OpenAPI-спеки и превращение ее в удобные объекты операций."""
+
 import json
 from copy import deepcopy
 from dataclasses import dataclass
@@ -18,6 +20,17 @@ HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head"}
 
 @dataclass
 class OpenApiOperation:
+    """Удобная обертка над одной операцией из OpenAPI.
+
+    Исходная спецификация хранится как обычный dict, но тестовому фреймворку
+    удобнее работать с небольшим объектом, у которого уже есть:
+    - method / path;
+    - список параметров с разыменованными `$ref`;
+    - request body;
+    - схема успешного ответа;
+    - информация о security.
+    """
+
     path: str
     method: str
     definition: dict[str, Any]
@@ -26,22 +39,36 @@ class OpenApiOperation:
 
     @property
     def operation_id(self) -> str:
+        """Возвращает operationId или строит fallback-идентификатор."""
+
         return self.definition.get("operationId", f"{self.method}_{self.path}")
 
     @property
     def tags(self) -> list[str]:
+        """Теги операции из OpenAPI."""
+
         return list(self.definition.get("tags", []))
 
     @property
     def security(self) -> list[dict[str, Any]]:
+        """Security-требования операции с учетом глобального fallback из root spec."""
+
         return self.definition.get("security", self.root_spec.get("security", []))
 
     @property
     def requires_auth(self) -> bool:
+        """Быстрый флаг: защищена ли операция вообще."""
+
         return bool(self.security)
 
     @property
     def security_requirements(self) -> list[set[str]]:
+        """Преобразует security-правила в наборы имен схем авторизации.
+
+        Это нужно, чтобы позже ответить на вопрос:
+        "можем ли мы покрыть эту операцию текущей конфигурацией auth?"
+        """
+
         requirements: list[set[str]] = []
         for requirement in self.security:
             if requirement:
@@ -49,6 +76,8 @@ class OpenApiOperation:
         return requirements
 
     def auth_supported_by(self, available_schemes: set[str]) -> bool:
+        """Проверяет, подходит ли операция под доступные схемы авторизации."""
+
         if not self.requires_auth:
             return True
         if not available_schemes:
@@ -57,6 +86,8 @@ class OpenApiOperation:
 
     @property
     def parameters(self) -> list[dict[str, Any]]:
+        """Возвращает объединенный список path-level и operation-level параметров."""
+
         merged = []
         merged.extend(self.path_item.get("parameters", []))
         merged.extend(self.definition.get("parameters", []))
@@ -64,6 +95,8 @@ class OpenApiOperation:
 
     @property
     def request_body(self) -> dict[str, Any] | None:
+        """Возвращает requestBody с уже разыменованными `$ref`."""
+
         body = self.definition.get("requestBody")
         if not body:
             return None
@@ -71,6 +104,8 @@ class OpenApiOperation:
 
     @cached_property
     def success_response(self) -> tuple[int, dict[str, Any]] | None:
+        """Находит первый успешный 2xx-ответ, который будем считать базовым."""
+
         responses = self.definition.get("responses", {})
         numeric = sorted((int(code), item) for code, item in responses.items() if code.isdigit() and code.startswith("2"))
         if numeric:
@@ -80,6 +115,8 @@ class OpenApiOperation:
 
     @cached_property
     def response_schema(self) -> dict[str, Any] | None:
+        """Извлекает схему JSON-ответа из базового успешного ответа."""
+
         response = self.success_response
         if not response:
             return None
@@ -94,6 +131,14 @@ class OpenApiOperation:
         return self.resolve_schema(deepcopy(schema))
 
     def error_status(self, preferred: int | None = None) -> int:
+        """Выбирает ожидаемый код ошибки для negative-теста.
+
+        Логика такая:
+        - если preferred явно описан в spec, берем его;
+        - иначе берем первый доступный 4xx из responses;
+        - если spec молчит, используем preferred или 400.
+        """
+
         responses = self.definition.get("responses", {})
         if preferred is not None and str(preferred) in responses:
             return preferred
@@ -103,6 +148,8 @@ class OpenApiOperation:
         return preferred or 400
 
     def resolve_schema(self, node: Any) -> Any:
+        """Рекурсивно разворачивает локальные `$ref` внутри OpenAPI-узла."""
+
         if isinstance(node, list):
             return [self.resolve_schema(item) for item in node]
         if not isinstance(node, dict):
@@ -112,8 +159,10 @@ class OpenApiOperation:
             if not ref.startswith("#/"):
                 raise ValueError(f"Only local refs are supported, got: {ref}")
             current: Any = self.root_spec
+            # Пробегаем по пути вида #/components/schemas/User.
             for part in ref[2:].split("/"):
                 current = current[part]
+            # После раскрытия ссылки объединяем базовую схему и локальный overlay.
             merged = deepcopy(current)
             overlay = {key: value for key, value in node.items() if key != "$ref"}
             merged.update(overlay)
@@ -122,10 +171,16 @@ class OpenApiOperation:
 
 
 class OpenApiLoader:
+    """Загружает спецификацию из файла или URL и выделяет из нее операции."""
+
     def __init__(self, source: str) -> None:
+        """Сохраняет путь к файлу или URL спецификации."""
+
         self.source = source
 
     def load(self) -> dict[str, Any]:
+        """Читает спецификацию, парсит ее и валидирует как OpenAPI-документ."""
+
         if self._looks_like_url(self.source):
             response = requests.get(self.source, timeout=30)
             response.raise_for_status()
@@ -133,10 +188,13 @@ class OpenApiLoader:
         else:
             raw = Path(self.source).read_text(encoding="utf-8")
             data = json.loads(raw) if self.source.endswith(".json") else yaml.safe_load(raw)
+        # Перед генерацией кейсов полезно убедиться, что сама spec валидна.
         validate_spec(data)
         return data
 
     def iter_operations(self, spec: dict[str, Any]) -> list[OpenApiOperation]:
+        """Обходит все paths/methods и строит список OpenApiOperation."""
+
         operations: list[OpenApiOperation] = []
         for path, path_item in spec.get("paths", {}).items():
             for method, definition in path_item.items():
@@ -155,6 +213,8 @@ class OpenApiLoader:
 
     @staticmethod
     def default_base_url(spec: dict[str, Any], fallback: str) -> str:
+        """Пытается взять базовый URL из `servers`, иначе использует fallback."""
+
         servers = spec.get("servers", [])
         if not servers:
             return fallback
@@ -168,4 +228,6 @@ class OpenApiLoader:
 
     @staticmethod
     def _looks_like_url(source: str) -> bool:
+        """Простая проверка: пришел локальный путь или HTTP(S)-адрес."""
+
         return source.startswith("http://") or source.startswith("https://")

@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+"""Исполнение детерминированных позитивных кейсов."""
+
 import pytest
 
-from tests.helpers import assert_expected_status, safe_generated_cases, set_allure_test_metadata, skip_if_collection_failed
+from tests.helpers import (
+    assert_expected_status,
+    safe_generated_cases,
+    set_allure_test_metadata,
+    skip_if_auth_is_not_configured,
+    skip_if_collection_failed,
+)
 
 
 CASES, LOAD_ERROR = safe_generated_cases("positive")
@@ -10,14 +18,21 @@ CASES, LOAD_ERROR = safe_generated_cases("positive")
 
 @pytest.mark.generated
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.id)
-def test_generated_positive(case, api_client, unauthorized_client, response_validator):
+def test_generated_positive(case, api_client, response_validator):
+    """Запускает один позитивный generated-кейс.
+
+    Важно понимать: сама функция одна, а конкретные сценарии приходят
+    через `@pytest.mark.parametrize` в объекте `ApiCase`.
+    """
+
     skip_if_collection_failed(LOAD_ERROR)
+    skip_if_auth_is_not_configured()
     set_allure_test_metadata(
         title=f"{case.operation_label} | {case.name}",
         runner="tests/generated/test_generated_positive.py::test_generated_positive",
     )
-    client = api_client if case.requires_auth else unauthorized_client
-    response = client.request(
+    # В этом проекте все non-auth-negative тесты всегда идут с валидной авторизацией.
+    response = api_client.request(
         case.method,
         case.path,
         params=case.params,
@@ -26,6 +41,7 @@ def test_generated_positive(case, api_client, unauthorized_client, response_vali
         content_type=case.content_type,
     )
 
+    # Сначала проверяем базовое ожидание по статус-коду.
     assert_expected_status(
         actual_status=response.status_code,
         expected_status=case.expected_status,
@@ -37,6 +53,7 @@ def test_generated_positive(case, api_client, unauthorized_client, response_vali
         response_text=response.text,
     )
 
+    # Затем, если для операции есть schema успешного ответа, валидируем контракт.
     if case.response_schema and response.headers.get("Content-Type", "").startswith("application/json"):
         response_validator.assert_http_response(
             response=response,

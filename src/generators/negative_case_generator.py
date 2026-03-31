@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+"""Генератор детерминированных негативных тест-кейсов."""
+
 from collections.abc import Iterable
 from copy import deepcopy
 from typing import Any
@@ -11,12 +13,16 @@ from src.models.test_case import ApiCase
 
 class NegativeCaseGenerator(CaseGenerator):
     def generate(self, operations: Iterable[OpenApiOperation]) -> list[ApiCase]:
+        """Строит негативные кейсы для всех переданных операций."""
+
         cases: list[ApiCase] = []
         for operation in operations:
             cases.extend(self._generate_negative_cases(operation))
         return cases
 
     def _generate_negative_cases(self, operation: OpenApiOperation) -> list[ApiCase]:
+        """Собирает все негативные сценарии для одной операции."""
+
         cases: list[ApiCase] = []
         valid_params, full_params, path_values = self._build_params(operation.parameters)
         path = operation.path.format(**path_values)
@@ -24,6 +30,7 @@ class NegativeCaseGenerator(CaseGenerator):
         field_level_params = full_params or valid_params
         field_level_body = full_body if full_body is not None else valid_body
 
+        # Каждый блок покрывает отдельный тип ошибок запроса.
         cases.extend(self._invalid_path_values(operation, path_values))
         cases.extend(self._missing_required_params(operation, path, valid_params, valid_body))
         cases.extend(self._invalid_param_values(operation, path, field_level_params, field_level_body))
@@ -38,6 +45,8 @@ class NegativeCaseGenerator(CaseGenerator):
         valid_params: dict[str, Any],
         valid_body: Any,
     ) -> list[ApiCase]:
+        """Генерирует кейсы, где required-параметры убираются по одному."""
+
         cases: list[ApiCase] = []
         for parameter in operation.parameters:
             if parameter.get("in") == "path":
@@ -69,6 +78,8 @@ class NegativeCaseGenerator(CaseGenerator):
         valid_params: dict[str, Any],
         valid_body: Any,
     ) -> list[ApiCase]:
+        """Генерирует негативы для query/header/form параметров."""
+
         cases: list[ApiCase] = []
         for parameter in operation.parameters:
             if parameter.get("in") == "path":
@@ -188,8 +199,11 @@ class NegativeCaseGenerator(CaseGenerator):
         valid_params: dict[str, Any],
         valid_body: Any,
     ) -> list[ApiCase]:
+        """Генерирует негативы для request body."""
+
         if valid_body is None:
             return []
+        # Общие сценарии для любого body: body отсутствует или content-type неверный.
         cases: list[ApiCase] = [
             ApiCase(
                 name="negative | request body is missing",
@@ -220,6 +234,7 @@ class NegativeCaseGenerator(CaseGenerator):
         ]
 
         if isinstance(valid_body, dict):
+            # Отдельно проверяем пропуски required-полей.
             required_fields = operation.request_body.get("content", {}).get("application/json", {}).get("schema", {}).get("required", [])
             for field_name in required_fields:
                 mutated = deepcopy(valid_body)
@@ -241,6 +256,7 @@ class NegativeCaseGenerator(CaseGenerator):
             schema = operation.request_body.get("content", {}).get("application/json", {}).get("schema", {})
             for field_path, field_schema in self._iter_object_fields(schema):
                 field_label = ".".join(field_path)
+                # Далее точечно ломаем конкретные поля вложенного объекта.
                 wrong_type = self._invalid_body_type_value(field_schema)
                 if wrong_type is not None:
                     mutated = deepcopy(valid_body)
@@ -314,6 +330,8 @@ class NegativeCaseGenerator(CaseGenerator):
         return cases
 
     def _invalid_path_values(self, operation: OpenApiOperation, valid_path_values: dict[str, Any]) -> list[ApiCase]:
+        """Генерирует негативы для path-параметров."""
+
         cases: list[ApiCase] = []
         for parameter in operation.parameters:
             if parameter.get("in") != "path":
@@ -401,6 +419,8 @@ class NegativeCaseGenerator(CaseGenerator):
 
     @staticmethod
     def _invalid_type_value(schema: dict[str, Any]) -> Any | None:
+        """Подбирает неправильный тип для параметров вне body."""
+
         schema_type = schema.get("type")
         if schema_type in {"integer", "number"}:
             return "not-a-number"
@@ -416,6 +436,11 @@ class NegativeCaseGenerator(CaseGenerator):
 
     @staticmethod
     def _invalid_body_type_value(schema: dict[str, Any]) -> Any | None:
+        """Подбирает неправильный тип именно для body-полей.
+
+        Значения здесь стараемся делать простыми и наглядными для отчета.
+        """
+
         schema_type = schema.get("type")
         if schema_type in {"integer", "number"}:
             return "not-a-number"
@@ -431,6 +456,8 @@ class NegativeCaseGenerator(CaseGenerator):
 
     @staticmethod
     def _out_of_range_value(schema: dict[str, Any]) -> Any | None:
+        """Создает значение за пределами описанного диапазона."""
+
         if "minimum" in schema:
             return schema["minimum"] - 1
         if "maximum" in schema:
@@ -443,6 +470,8 @@ class NegativeCaseGenerator(CaseGenerator):
 
     @staticmethod
     def _field_requirement_negative_values(schema: dict[str, Any]) -> list[tuple[str, Any]]:
+        """Возвращает значения, нарушающие известные ограничения поля."""
+
         values: list[tuple[str, Any]] = []
         schema_type = schema.get("type")
         if schema_type == "string":
@@ -471,6 +500,8 @@ class NegativeCaseGenerator(CaseGenerator):
 
     @staticmethod
     def _infer_type(value: Any) -> str:
+        """Определяет тип python-значения в терминах JSON Schema."""
+
         if isinstance(value, bool):
             return "boolean"
         if isinstance(value, int):
@@ -485,6 +516,8 @@ class NegativeCaseGenerator(CaseGenerator):
 
     @staticmethod
     def _invalid_format_value(schema_format: str | None) -> Any | None:
+        """Готовые невалидные значения для поддержанных string format."""
+
         if schema_format == "email":
             return "not-an-email"
         if schema_format == "uuid":
